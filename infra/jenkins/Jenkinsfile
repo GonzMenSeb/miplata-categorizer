@@ -9,10 +9,11 @@ pipeline {
         )
     }
 
+    // REGISTRY and VPS_HOST are Jenkins-wide variables (vps-infrastructure,
+    // roles/jenkins/templates/casc.yml.j2), the same ones judicabot-deploy uses. They follow
+    // production when it moves; a literal address here keeps deploying to the old server.
     environment {
-        REGISTRY         = 'zot.web.vespiridion.org'
-        IMAGE            = "${REGISTRY}/miplata/categorizer"
-        VPS_HOST         = 'ubuntu@148.113.172.15'
+        IMAGE            = "${env.REGISTRY}/miplata/categorizer"
         VPS_APP_DIR      = '/opt/categorizer'
         CATEGORIZER_URL  = 'https://categorizer.web.vespiridion.org'
     }
@@ -85,9 +86,12 @@ pipeline {
         stage('Deploy to VPS') {
             steps {
                 sshagent(credentials: ['vps-ssh-key']) {
+                    // Only the image this job builds. A bare `docker compose pull` also re-pulls
+                    // the database image, and the `up -d` after it would recreate Postgres
+                    // whenever its tag moved upstream.
                     sh '''
                         ssh -o StrictHostKeyChecking=no $VPS_HOST \
-                            "cd $VPS_APP_DIR && docker compose pull && docker compose up -d"
+                            "cd $VPS_APP_DIR && docker compose pull api && docker compose up -d"
                     '''
                 }
             }
@@ -99,6 +103,27 @@ pipeline {
                     sh '''
                         ssh -o StrictHostKeyChecking=no $VPS_HOST \
                             "cd $VPS_APP_DIR && docker compose run --rm api alembic upgrade head"
+                    '''
+                }
+            }
+        }
+
+        // `up -d` returns as soon as the container starts, so without this a build whose API
+        // crashes on boot is green. The compose file already defines the API's healthcheck
+        // (/healthz every 15 s); wait for Docker to call it healthy, up to 2 minutes.
+        stage('Health') {
+            steps {
+                sshagent(credentials: ['vps-ssh-key']) {
+                    sh '''
+                        ssh -o StrictHostKeyChecking=no $VPS_HOST '
+                            for i in $(seq 1 40); do
+                                [ "$(docker inspect -f "{{.State.Health.Status}}" categorizer-api)" = healthy ] && exit 0
+                                sleep 3
+                            done
+                            echo "categorizer-api did not become healthy within 120 s"
+                            docker logs --tail 30 categorizer-api
+                            exit 1
+                        '
                     '''
                 }
             }
