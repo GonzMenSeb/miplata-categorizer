@@ -11,9 +11,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         curl \
     && rm -rf /var/lib/apt/lists/*
 
+# Dependencies only, installed from a stub package so that this layer depends on
+# pyproject.toml alone. With the real `src` copied first, every source change reinstalled
+# all dependencies (20 to 40 s) and produced a new ~105 MB site-packages layer that was
+# then pushed and pulled on every build. The application itself is not installed into
+# site-packages: the runtime image runs it from /app/src (PYTHONPATH below), which wins
+# over anything installed.
 COPY pyproject.toml ./
-COPY src ./src
-RUN pip install --prefix=/install .
+RUN mkdir -p src/categorizer && touch src/categorizer/__init__.py \
+    && pip install --prefix=/install .
 
 
 FROM python:3.12-slim-bookworm AS runtime
